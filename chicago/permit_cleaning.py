@@ -3,9 +3,11 @@ Chicago Permit Ingest Process - Automation
 
 This script automates the current process for cleaning permit data from the Chicago Data Portal's Building Permits table
 and preparing it for upload to iasWorld via SmartFile. This involves fetching the data, cleaning up certain fields,
-organizing columns to match the SmartFile template, and outputting all permits to a single Excel workbook. The workbook
-contains a "Permits" tab with inline error formulas and validation for analyst review, and a "Universe of Valid PINs"
-tab used for PIN validation.
+organizing columns to match the SmartFile template, and outputting permits to Excel workbooks: one upload workbook
+for permits that pass every check, and three review workbooks (split evenly, keeping same-address permits together)
+for permits that need analyst attention. Each workbook contains a "Permits" tab with inline error formulas and
+validation, and a "Universe of Valid PINs" tab used for PIN validation. Rows are sorted by street name, direction and
+number; the address is black when unique and alternates purple / green for each group of rows sharing an address.
 
 The following optional environment variables can be set:
     AWS_ATHENA_S3_STAGING_DIR: S3 path where Athena query results are stored
@@ -58,6 +60,18 @@ FORMAT_CHECKBOX = {**_unlocked, "align": "center"}
 FORMAT_PIN_UNLOCKED = {**_unlocked, **_pin_num}
 FORMAT_DATE_UNLOCKED = {**_unlocked, **_date_num}
 FORMAT_HYPERLINK_UNLOCKED = {**_unlocked, **_hyperlink}
+FORMAT_ADDRESS_PURPLE = {**_unlocked, "font_color": "#7030A0", "bold": True}
+FORMAT_ADDRESS_GREEN = {**_unlocked, "font_color": "#00804A", "bold": True}
+
+# Font formats for the Applicant Street Address column, keyed by the color
+# label that assign_address_colors() produces. Unique addresses are black;
+# groups of rows that share an address alternate purple / green so that
+# neighboring groups are easy to tell apart.
+ADDRESS_COLOR_FORMATS = {
+    "black": FORMAT_UNLOCKED_NORMAL,
+    "purple": FORMAT_ADDRESS_PURPLE,
+    "green": FORMAT_ADDRESS_GREEN,
+}
 
 
 # PERMIT_COLUMNS
@@ -98,6 +112,8 @@ FORMAT_HYPERLINK_UNLOCKED = {**_unlocked, **_hyperlink}
 #         "suggested_pins"   — hyperlink formula if single 14-digit PIN,
 #                              plain text otherwise.
 #         "hyperlink_locked" — value is already an Excel HYPERLINK formula string.
+#         "address"          — plain write, with a font color that marks
+#                              duplicate addresses (see assign_address_colors).
 #
 #   city_name (str, optional)
 #       The column name as it appears in the raw Chicago Data Portal download.
@@ -229,7 +245,7 @@ PERMIT_COLUMNS = {
         "iasworld_name": "note2",
         "width": 25,
         "fmt": FORMAT_UNLOCKED_NORMAL,
-        "cell_type": "normal",
+        "cell_type": "address",
         "error_formula": lambda row, col: (
             f'IF(LEN(TRIM({col}{row}))=0, "Missing Applicant Street Address", ""), '
             f'IF(LEN({col}{row})>40, "Address > 40 characters", "")'
@@ -818,6 +834,113 @@ def add_address_link_and_suggested_pins(df, chicago_pin_universe):
     return df
 
 
+def _normalize_address(addr) -> str:
+    """Uppercase and collapse whitespace so that equivalent addresses compare
+    equal (e.g. '123  MAIN' built with an empty street direction)."""
+    if addr is None or (not isinstance(addr, str) and pd.isna(addr)):
+        return ""
+    return " ".join(str(addr).upper().split())
+
+
+def sort_by_address(df: pd.DataFrame) -> pd.DataFrame:
+    """Sort permits by street name, then street direction, then street number
+    (numerically), so that permits at the same address sit next to each other
+    and addresses on the same street are grouped together.
+
+    applicant_street_address is built in organize_columns() as
+    "<number> <direction> <name>" joined by single spaces (the direction may be
+    empty), so splitting on the first two spaces recovers the three parts.
+    """
+    if df.empty:
+        return df.reset_index(drop=True)
+
+    parts = (
+        df["applicant_street_address"]
+        .fillna("")
+        .astype(str)
+        .str.split(" ", n=2, expand=True)
+        .reindex(columns=[0, 1, 2])
+        .fillna("")
+    )
+    sort_keys = pd.DataFrame(
+        {
+            # Rows with no address go last
+            "_missing": parts[2].str.strip().eq("")
+            & parts[0].str.strip().eq(""),
+            "_street_name": parts[2].str.strip().str.upper(),
+            "_street_dir": parts[1].str.strip().str.upper(),
+            "_street_num": pd.to_numeric(
+                parts[0].str.extract(r"(\d+)", expand=False), errors="coerce"
+            ),
+            "_street_num_raw": parts[0].str.strip().str.upper(),
+            "_permit_no": df["permit_no"].fillna("").astype(str),
+            "_pin": df["pin"].fillna("").astype(str),
+        },
+        index=df.index,
+    )
+    order = sort_keys.sort_values(
+        by=list(sort_keys.columns), na_position="last", kind="stable"
+    ).index
+    return df.loc[order].reset_index(drop=True)
+
+
+def assign_address_colors(addresses: pd.Series) -> list[str]:
+    """Return a color label for each address, in order.
+
+    * An address that appears only once is "black".
+    * Rows that share an address are colored as a group; each successive
+      duplicate group alternates "purple" -> "green" -> "purple"
+
+    """
+    normalized = addresses.apply(_normalize_address)
+    counts = normalized.value_counts()
+
+    colors = []
+    group_colors: dict[str, str] = {}
+    next_color = "purple"
+    for addr in normalized:
+        if not addr or counts[addr] < 2:
+            colors.append("black")
+            continue
+        if addr not in group_colors:
+            group_colors[addr] = next_color
+            next_color = "green" if next_color == "purple" else "purple"
+        colors.append(group_colors[addr])
+    return colors
+
+
+def split_by_address_groups(df: pd.DataFrame, n: int) -> list[pd.DataFrame]:
+    """Sort df by address and split it into `n` roughly equal chunks, never
+    splitting rows that share an address across two chunks. Always returns
+    `n` DataFrames (some may be empty if there are few rows)."""
+    df_sorted = sort_by_address(df)
+    if df_sorted.empty:
+        return [df_sorted.copy() for _ in range(n)]
+
+    normalized = df_sorted["applicant_street_address"].apply(
+        _normalize_address
+    )
+    # A new group starts wherever the address changes; blank addresses are
+    # each their own group.
+    group_id = (
+        (normalized != normalized.shift()) | (normalized == "")
+    ).cumsum()
+
+    target = len(df_sorted) / n
+    chunk_of_group = {}
+    chunk, rows_so_far = 0, 0
+    for gid, size in group_id.value_counts(sort=False).sort_index().items():
+        # Move to the next chunk once this one has reached its share,
+        # leaving the last chunk to absorb any remainder.
+        if chunk < n - 1 and rows_so_far >= target * (chunk + 1):
+            chunk += 1
+        chunk_of_group[gid] = chunk
+        rows_so_far += size
+
+    chunk_ids = group_id.map(chunk_of_group)
+    return [df_sorted[chunk_ids == i].reset_index(drop=True) for i in range(n)]
+
+
 def deduplicate_permits(cursor, df, start_date, end_date):
     cursor.execute(
         """
@@ -913,7 +1036,8 @@ def save_xlsx_file(df, file_name, chicago_pin_universe, checked=False):
     """Write one workbook to `file_name` containing a Permits sheet and a
     Universe of Valid PINs sheet.  When `checked` is True, all Ready
     checkboxes are pre-checked in the upload file."""
-    df_all = df.reset_index(drop=True)
+    df_all = sort_by_address(df)
+    address_colors = assign_address_colors(df_all["applicant_street_address"])
 
     print(f"  # rows: {len(df_all)}")
 
@@ -1018,6 +1142,14 @@ def save_xlsx_file(df, file_name, chicago_pin_universe, checked=False):
                     ws.write_datetime(xl_row, ci, parsed, fmt)
                 except (ValueError, pd.errors.ParserError):
                     ws.write(xl_row, ci, val, fmt)
+                continue
+
+            # Address: font color flags duplicate addresses
+            if cell_type == "address":
+                color = address_colors[row_idx - 1]
+                ws.write(
+                    xl_row, ci, val, get_fmt(ADDRESS_COLOR_FORMATS[color])
+                )
                 continue
 
             # Default: plain write
@@ -1222,10 +1354,18 @@ if __name__ == "__main__":
         checked=True,
     )
 
-    print(f"Writing review file ({len(review_df)} rows):")
-    save_xlsx_file(
-        review_df,
-        os.path.join(output_folder, f"review_{base}permits.xlsx"),
-        chicago_pin_universe,
-        checked=False,
-    )
+    n_review_files = 3
+    review_chunks = split_by_address_groups(review_df, n_review_files)
+    for i, chunk in enumerate(review_chunks, start=1):
+        print(
+            f"Writing review file {i} of {n_review_files} ({len(chunk)} rows):"
+        )
+        save_xlsx_file(
+            chunk,
+            os.path.join(
+                output_folder,
+                f"review_{i}_of_{n_review_files}_{base}permits.xlsx",
+            ),
+            chicago_pin_universe,
+            checked=False,
+        )
