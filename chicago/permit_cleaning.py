@@ -34,6 +34,8 @@ from pyathena import connect
 from pyathena.cursor import Cursor
 from pyathena.pandas.util import as_pandas
 
+SHEET_PASSWORD = "chicago_permits"
+
 # Shared property blocks
 _base = {
     "font_name": "Arial",
@@ -1222,7 +1224,7 @@ def save_xlsx_file(df, file_name, chicago_pin_universe, checked=False):
 
     # Protect sheet
     ws.protect(
-        "",
+        SHEET_PASSWORD,
         {
             "sheet": True,
             "select_locked_cells": True,
@@ -1262,7 +1264,7 @@ def save_xlsx_file(df, file_name, chicago_pin_universe, checked=False):
         hyphenated = f"{padded[0:2]}-{padded[2:4]}-{padded[4:7]}-{padded[7:10]}-{padded[10:14]}"
         ws_pins.write(i, 0, padded, pin_fmt_u)
         ws_pins.write(i, 1, hyphenated, pin_fmt_u)
-    ws_pins.protect("")
+    ws_pins.protect(SHEET_PASSWORD)
 
     workbook.close()
     print(f"  Saved to {file_name}")
