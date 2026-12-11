@@ -837,13 +837,13 @@ def add_address_link_and_suggested_pins(df, chicago_pin_universe):
 
 
 def sort_by_address(df: pd.DataFrame) -> pd.DataFrame:
-    """Sort permits by street name, then street direction, then street number
-    (numerically), so that permits at the same address sit next to each other
-    and addresses on the same street are grouped together.
+    """Sort permits by street name, then street direction, then street number,
+    so that permits at the same address sit next to each other.
 
     applicant_street_address is built in organize_columns() as
-    "<number> <direction> <name>" joined by single spaces (the direction may be
-    empty), so splitting on the first two spaces recovers the three parts.
+    "<number> <direction> <name>" joined by single spaces.
+    The direction may be missing so splitting on the first
+    two spaces makes the three parts.
     """
     if df.empty:
         return df.reset_index(drop=True)
@@ -907,7 +907,7 @@ def assign_address_colors(addresses: pd.Series) -> list[str]:
 def split_by_address_groups(df: pd.DataFrame, n: int) -> list[pd.DataFrame]:
     """Sort df by address and split it into `n` roughly equal chunks, never
     splitting rows that share an address across two chunks. Always returns
-    `n` DataFrames (some may be empty if there are few rows)."""
+    `n` DataFrames."""
     df_sorted = sort_by_address(df)
     if df_sorted.empty:
         return [df_sorted.copy() for _ in range(n)]
