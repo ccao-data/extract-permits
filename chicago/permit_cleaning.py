@@ -836,14 +836,6 @@ def add_address_link_and_suggested_pins(df, chicago_pin_universe):
     return df
 
 
-def _normalize_address(addr) -> str:
-    """Uppercase and collapse whitespace so that equivalent addresses compare
-    equal (e.g. '123  MAIN' built with an empty street direction)."""
-    if addr is None or (not isinstance(addr, str) and pd.isna(addr)):
-        return ""
-    return " ".join(str(addr).upper().split())
-
-
 def sort_by_address(df: pd.DataFrame) -> pd.DataFrame:
     """Sort permits by street name, then street direction, then street number
     (numerically), so that permits at the same address sit next to each other
@@ -894,13 +886,14 @@ def assign_address_colors(addresses: pd.Series) -> list[str]:
       duplicate group alternates "purple" -> "green" -> "purple"
 
     """
-    normalized = addresses.apply(_normalize_address)
-    counts = normalized.value_counts()
+    # Strip so that blank addresses are empty strings
+    addresses = addresses.fillna("").str.strip()
+    counts = addresses.value_counts()
 
     colors = []
     group_colors: dict[str, str] = {}
     next_color = "purple"
-    for addr in normalized:
+    for addr in addresses:
         if not addr or counts[addr] < 2:
             colors.append("black")
             continue
@@ -919,14 +912,11 @@ def split_by_address_groups(df: pd.DataFrame, n: int) -> list[pd.DataFrame]:
     if df_sorted.empty:
         return [df_sorted.copy() for _ in range(n)]
 
-    normalized = df_sorted["applicant_street_address"].apply(
-        _normalize_address
-    )
+    # Strip so that blank addresses are empty strings
+    addresses = df_sorted["applicant_street_address"].fillna("").str.strip()
     # A new group starts wherever the address changes; blank addresses are
     # each their own group.
-    group_id = (
-        (normalized != normalized.shift()) | (normalized == "")
-    ).cumsum()
+    group_id = ((addresses != addresses.shift()) | (addresses == "")).cumsum()
 
     target = len(df_sorted) / n
     chunk_of_group = {}
