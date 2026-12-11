@@ -4,10 +4,9 @@ Chicago Permit Ingest Process - Automation
 This script automates the current process for cleaning permit data from the Chicago Data Portal's Building Permits table
 and preparing it for upload to iasWorld via SmartFile. This involves fetching the data, cleaning up certain fields,
 organizing columns to match the SmartFile template, and outputting permits to Excel workbooks: one upload workbook
-for permits that pass every check, and three review workbooks (split evenly, keeping same-address permits together)
-for permits that need analyst attention. Each workbook contains a "Permits" tab with inline error formulas and
-validation, and a "Universe of Valid PINs" tab used for PIN validation. Rows are sorted by street name, direction and
-number.
+for permits that pass every check, and three review workbooks split evenly for permits that need analyst attention.
+Each workbook contains a "Permits" tab with inline error formulas and validation, and a "Universe of Valid PINs"
+tab used for PIN validation. Rows are sorted by street name, direction and number.
 
 The following optional environment variables can be set:
     AWS_ATHENA_S3_STAGING_DIR: S3 path where Athena query results are stored
