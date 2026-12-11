@@ -7,7 +7,7 @@ organizing columns to match the SmartFile template, and outputting permits to Ex
 for permits that pass every check, and three review workbooks (split evenly, keeping same-address permits together)
 for permits that need analyst attention. Each workbook contains a "Permits" tab with inline error formulas and
 validation, and a "Universe of Valid PINs" tab used for PIN validation. Rows are sorted by street name, direction and
-number; the address is black when unique and alternates purple / green for each group of rows sharing an address.
+number.
 
 The following optional environment variables can be set:
     AWS_ATHENA_S3_STAGING_DIR: S3 path where Athena query results are stored
@@ -66,9 +66,9 @@ FORMAT_ADDRESS_PURPLE = {**_unlocked, "font_color": "#7030A0", "bold": True}
 FORMAT_ADDRESS_GREEN = {**_unlocked, "font_color": "#00804A", "bold": True}
 
 # Font formats for the Applicant Street Address column, keyed by the color
-# label that assign_address_colors() produces. Unique addresses are black;
-# groups of rows that share an address alternate purple / green so that
-# neighboring groups are easy to tell apart.
+# label that assign_address_colors() produces. Unique addresses are black
+# and grouped addreses switch between green and purple.
+
 ADDRESS_COLOR_FORMATS = {
     "black": FORMAT_UNLOCKED_NORMAL,
     "purple": FORMAT_ADDRESS_PURPLE,
