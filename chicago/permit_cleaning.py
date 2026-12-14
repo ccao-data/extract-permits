@@ -34,6 +34,7 @@ from pyathena.cursor import Cursor
 from pyathena.pandas.util import as_pandas
 
 SHEET_PASSWORD = "chicago_permits"
+N_REVIEW_FILES = 3
 
 # Shared property blocks
 _base = {
@@ -648,11 +649,17 @@ def format_pin(df):
     return df
 
 
+# Addresses come from city of chicago data. They are composed of three different
+# parts, which are concatenated together.
+ADDRESS_PART_COLUMNS = ["street_number", "street_direction", "street_name"]
+
+
 # Eliminate columns not included in permit upload and rename to simple internal names
 def organize_columns(df):
-    address_columns = ["street_number", "street_direction", "street_name"]
-    df[address_columns] = df[address_columns].fillna("")
-    df["Address"] = df[address_columns].astype("string").agg(" ".join, axis=1)
+    df[ADDRESS_PART_COLUMNS] = (
+        df[ADDRESS_PART_COLUMNS].fillna("").astype("string")
+    )
+    df["Address"] = df[ADDRESS_PART_COLUMNS].agg(" ".join, axis=1)
 
     df["issue_date"] = pd.to_datetime(
         df["issue_date"], format="%Y-%m-%dT%H:%M:%S.%f", errors="coerce"
@@ -679,7 +686,9 @@ def organize_columns(df):
     data_all_cols = data_renamed.assign(
         **{col: None for col in column_order if col not in data_renamed}
     )
-    data_ordered = data_all_cols[column_order]
+    data_ordered = data_all_cols[column_order].assign(
+        **{col: df[col] for col in ADDRESS_PART_COLUMNS}
+    )
     return data_ordered
 
 
@@ -836,36 +845,30 @@ def add_address_link_and_suggested_pins(df, chicago_pin_universe):
 
 
 def sort_by_address(df: pd.DataFrame) -> pd.DataFrame:
-    """Sort permits by street name, then street direction, then street number,
-    so that permits at the same address sit next to each other.
+    """Sort permits by street name, then street direction, then street number
+    so that permits at the same address sit next to each other
+    and addresses on the same street are grouped together.
 
-    applicant_street_address is built in organize_columns() as
-    "<number> <direction> <name>" joined by single spaces.
-    The direction may be missing so splitting on the first
-    two spaces makes the three parts.
     """
     if df.empty:
         return df.reset_index(drop=True)
 
-    parts = (
-        df["applicant_street_address"]
-        .fillna("")
-        .astype(str)
-        .str.split(" ", n=2, expand=True)
-        .reindex(columns=[0, 1, 2])
-        .fillna("")
-    )
+    parts = {
+        col: df[col].fillna("").astype(str).str.strip().str.upper()
+        for col in ADDRESS_PART_COLUMNS
+    }
     sort_keys = pd.DataFrame(
         {
             # Rows with no address go last
-            "_missing": parts[2].str.strip().eq("")
-            & parts[0].str.strip().eq(""),
-            "_street_name": parts[2].str.strip().str.upper(),
-            "_street_dir": parts[1].str.strip().str.upper(),
+            "_missing": parts["street_name"].eq("")
+            & parts["street_number"].eq(""),
+            "_street_name": parts["street_name"],
+            "_street_dir": parts["street_direction"],
+            # Sort numerically on the leading number
             "_street_num": pd.to_numeric(
-                parts[0].str.extract(r"(\d+)", expand=False), errors="coerce"
+                parts["street_number"].str.extract(r"(\d+)", expand=False),
+                errors="coerce",
             ),
-            "_street_num_raw": parts[0].str.strip().str.upper(),
             "_permit_no": df["permit_no"].fillna("").astype(str),
             "_pin": df["pin"].fillna("").astype(str),
         },
@@ -1345,17 +1348,16 @@ if __name__ == "__main__":
         checked=True,
     )
 
-    n_review_files = 3
-    review_chunks = split_by_address_groups(review_df, n_review_files)
+    review_chunks = split_by_address_groups(review_df, N_REVIEW_FILES)
     for i, chunk in enumerate(review_chunks, start=1):
         print(
-            f"Writing review file {i} of {n_review_files} ({len(chunk)} rows):"
+            f"Writing review file {i} of {N_REVIEW_FILES} ({len(chunk)} rows):"
         )
         save_xlsx_file(
             chunk,
             os.path.join(
                 output_folder,
-                f"review_{i}_of_{n_review_files}_{base}permits.xlsx",
+                f"review_{i}_of_{N_REVIEW_FILES}_{base}permits.xlsx",
             ),
             chicago_pin_universe,
             checked=False,
