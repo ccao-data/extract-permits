@@ -3,9 +3,10 @@ Chicago Permit Ingest Process - Automation
 
 This script automates the current process for cleaning permit data from the Chicago Data Portal's Building Permits table
 and preparing it for upload to iasWorld via SmartFile. This involves fetching the data, cleaning up certain fields,
-organizing columns to match the SmartFile template, and outputting all permits to a single Excel workbook. The workbook
-contains a "Permits" tab with inline error formulas and validation for analyst review, and a "Universe of Valid PINs"
-tab used for PIN validation.
+organizing columns to match the SmartFile template, and outputting permits to Excel workbooks: one upload workbook
+for permits that pass every check, and three review workbooks split evenly for permits that need analyst attention.
+Each workbook contains a "Permits" tab with inline error formulas and validation, and a "Universe of Valid PINs"
+tab used for PIN validation. Rows are sorted by street name, direction and number.
 
 The following optional environment variables can be set:
     AWS_ATHENA_S3_STAGING_DIR: S3 path where Athena query results are stored
@@ -31,6 +32,9 @@ import xlsxwriter
 from pyathena import connect
 from pyathena.cursor import Cursor
 from pyathena.pandas.util import as_pandas
+
+SHEET_PASSWORD = "chicago_permits"
+N_REVIEW_FILES = 3
 
 # Shared property blocks
 _base = {
@@ -58,6 +62,18 @@ FORMAT_CHECKBOX = {**_unlocked, "align": "center"}
 FORMAT_PIN_UNLOCKED = {**_unlocked, **_pin_num}
 FORMAT_DATE_UNLOCKED = {**_unlocked, **_date_num}
 FORMAT_HYPERLINK_UNLOCKED = {**_unlocked, **_hyperlink}
+FORMAT_ADDRESS_PURPLE = {**_unlocked, "font_color": "#7030A0", "bold": True}
+FORMAT_ADDRESS_GREEN = {**_unlocked, "font_color": "#00804A", "bold": True}
+
+# Font formats for the Applicant Street Address column, keyed by the color
+# label that assign_address_colors() produces. Unique addresses are black
+# and grouped addreses switch between green and purple.
+
+ADDRESS_COLOR_FORMATS = {
+    "black": FORMAT_UNLOCKED_NORMAL,
+    "purple": FORMAT_ADDRESS_PURPLE,
+    "green": FORMAT_ADDRESS_GREEN,
+}
 
 
 # PERMIT_COLUMNS
@@ -98,6 +114,8 @@ FORMAT_HYPERLINK_UNLOCKED = {**_unlocked, **_hyperlink}
 #         "suggested_pins"   — hyperlink formula if single 14-digit PIN,
 #                              plain text otherwise.
 #         "hyperlink_locked" — value is already an Excel HYPERLINK formula string.
+#         "address"          — plain write, with a font color that marks
+#                              duplicate addresses (see assign_address_colors).
 #
 #   city_name (str, optional)
 #       The column name as it appears in the raw Chicago Data Portal download.
@@ -229,7 +247,7 @@ PERMIT_COLUMNS = {
         "iasworld_name": "note2",
         "width": 25,
         "fmt": FORMAT_UNLOCKED_NORMAL,
-        "cell_type": "normal",
+        "cell_type": "address",
         "error_formula": lambda row, col: (
             f'IF(LEN(TRIM({col}{row}))=0, "Missing Applicant Street Address", ""), '
             f'IF(LEN({col}{row})>40, "Address > 40 characters", "")'
@@ -631,11 +649,15 @@ def format_pin(df):
     return df
 
 
+# Addresses come from city of chicago data. They are composed of three different
+# parts, which are concatenated together.
+ADDRESS_COLUMNS = ["street_number", "street_direction", "street_name"]
+
+
 # Eliminate columns not included in permit upload and rename to simple internal names
 def organize_columns(df):
-    address_columns = ["street_number", "street_direction", "street_name"]
-    df[address_columns] = df[address_columns].fillna("")
-    df["Address"] = df[address_columns].astype("string").agg(" ".join, axis=1)
+    df[ADDRESS_COLUMNS] = df[ADDRESS_COLUMNS].fillna("").astype("string")
+    df["Address"] = df[ADDRESS_COLUMNS].agg(" ".join, axis=1)
 
     df["issue_date"] = pd.to_datetime(
         df["issue_date"], format="%Y-%m-%dT%H:%M:%S.%f", errors="coerce"
@@ -662,7 +684,10 @@ def organize_columns(df):
     data_all_cols = data_renamed.assign(
         **{col: None for col in column_order if col not in data_renamed}
     )
-    data_ordered = data_all_cols[column_order]
+    # Add address parts back in, since we will use these for sorting later
+    data_ordered = data_all_cols[column_order].assign(
+        **{col: df[col] for col in ADDRESS_COLUMNS}
+    )
     return data_ordered
 
 
@@ -818,6 +843,97 @@ def add_address_link_and_suggested_pins(df, chicago_pin_universe):
     return df
 
 
+def sort_by_address(df: pd.DataFrame) -> pd.DataFrame:
+    """Sort permits by street name, then street direction, then street number
+    so that permits at the same address sit next to each other
+    and addresses on the same street are grouped together.
+
+    """
+    if df.empty:
+        return df.reset_index(drop=True)
+
+    parts = {
+        col: df[col].fillna("").astype(str).str.strip().str.upper()
+        for col in ADDRESS_COLUMNS
+    }
+    sort_keys = pd.DataFrame(
+        {
+            # Rows with no address go last
+            "_missing": parts["street_name"].eq("")
+            & parts["street_number"].eq(""),
+            "_street_name": parts["street_name"],
+            "_street_dir": parts["street_direction"],
+            # Sort numerically on the leading number
+            "_street_num": pd.to_numeric(
+                parts["street_number"].str.extract(r"(\d+)", expand=False),
+                errors="coerce",
+            ),
+            "_permit_no": df["permit_no"].fillna("").astype(str),
+            "_pin": df["pin"].fillna("").astype(str),
+        },
+        index=df.index,
+    )
+    order = sort_keys.sort_values(
+        by=list(sort_keys.columns), na_position="last", kind="stable"
+    ).index
+    return df.loc[order].reset_index(drop=True)
+
+
+def assign_address_colors(addresses: pd.Series) -> list[str]:
+    """Return a color label for each address, in order.
+
+    * An address that appears only once is "black".
+    * Rows that share an address are colored as a group; each successive
+      duplicate group alternates "purple" -> "green" -> "purple"
+
+    """
+    # Strip so that blank addresses are empty strings
+    addresses = addresses.fillna("").str.strip()
+    counts = addresses.value_counts()
+
+    colors = []
+    group_colors: dict[str, str] = {}
+    next_color = "purple"
+    for addr in addresses:
+        if not addr or counts[addr] < 2:
+            colors.append("black")
+            continue
+        if addr not in group_colors:
+            group_colors[addr] = next_color
+            next_color = "green" if next_color == "purple" else "purple"
+        colors.append(group_colors[addr])
+    return colors
+
+
+def split_by_address_groups(df: pd.DataFrame, n: int) -> list[pd.DataFrame]:
+    """Sort df by address and split it into `n` roughly equal chunks, never
+    splitting rows that share an address across two chunks. Always returns
+    `n` DataFrames."""
+    df_sorted = sort_by_address(df)
+    if df_sorted.empty:
+        return [df_sorted.copy() for _ in range(n)]
+
+    # Strip so that blank addresses are empty strings
+    addresses = df_sorted["applicant_street_address"].fillna("").str.strip()
+    # A new group starts wherever the address changes; blank addresses are
+    # each their own group.
+    group_id = ((addresses != addresses.shift()) | (addresses == "")).cumsum()
+
+    target = len(df_sorted) / n
+    chunk_of_group = {}
+    chunk, rows_so_far = 0, 0
+    for gid, size in group_id.value_counts(sort=False).sort_index().items():
+        # Move to the next chunk once this one has reached its share,
+        # leaving the last chunk to absorb any remainder.
+        if chunk < n - 1 and rows_so_far >= target * (chunk + 1):
+            chunk += 1
+        chunk_of_group[gid] = chunk
+        rows_so_far += size
+
+    chunk_ids = group_id.map(chunk_of_group)
+    return [df_sorted[chunk_ids == i].reset_index(drop=True) for i in range(n)]
+
+
 def deduplicate_permits(cursor, df, start_date, end_date):
     cursor.execute(
         """
@@ -913,7 +1029,8 @@ def save_xlsx_file(df, file_name, chicago_pin_universe, checked=False):
     """Write one workbook to `file_name` containing a Permits sheet and a
     Universe of Valid PINs sheet.  When `checked` is True, all Ready
     checkboxes are pre-checked in the upload file."""
-    df_all = df.reset_index(drop=True)
+    df_all = sort_by_address(df)
+    address_colors = assign_address_colors(df_all["applicant_street_address"])
 
     print(f"  # rows: {len(df_all)}")
 
@@ -1020,6 +1137,14 @@ def save_xlsx_file(df, file_name, chicago_pin_universe, checked=False):
                     ws.write(xl_row, ci, val, fmt)
                 continue
 
+            # Address: font color flags duplicate addresses
+            if cell_type == "address":
+                color = address_colors[row_idx - 1]
+                ws.write(
+                    xl_row, ci, val, get_fmt(ADDRESS_COLOR_FORMATS[color])
+                )
+                continue
+
             # Default: plain write
             ws.write(xl_row, ci, val, fmt)
 
@@ -1090,7 +1215,7 @@ def save_xlsx_file(df, file_name, chicago_pin_universe, checked=False):
 
     # Protect sheet
     ws.protect(
-        "",
+        SHEET_PASSWORD,
         {
             "sheet": True,
             "select_locked_cells": True,
@@ -1130,7 +1255,7 @@ def save_xlsx_file(df, file_name, chicago_pin_universe, checked=False):
         hyphenated = f"{padded[0:2]}-{padded[2:4]}-{padded[4:7]}-{padded[7:10]}-{padded[10:14]}"
         ws_pins.write(i, 0, padded, pin_fmt_u)
         ws_pins.write(i, 1, hyphenated, pin_fmt_u)
-    ws_pins.protect("")
+    ws_pins.protect(SHEET_PASSWORD)
 
     workbook.close()
     print(f"  Saved to {file_name}")
@@ -1222,10 +1347,17 @@ if __name__ == "__main__":
         checked=True,
     )
 
-    print(f"Writing review file ({len(review_df)} rows):")
-    save_xlsx_file(
-        review_df,
-        os.path.join(output_folder, f"review_{base}permits.xlsx"),
-        chicago_pin_universe,
-        checked=False,
-    )
+    review_chunks = split_by_address_groups(review_df, N_REVIEW_FILES)
+    for i, chunk in enumerate(review_chunks, start=1):
+        print(
+            f"Writing review file {i} of {N_REVIEW_FILES} ({len(chunk)} rows):"
+        )
+        save_xlsx_file(
+            chunk,
+            os.path.join(
+                output_folder,
+                f"review_{i}_of_{N_REVIEW_FILES}_{base}permits.xlsx",
+            ),
+            chicago_pin_universe,
+            checked=False,
+        )
