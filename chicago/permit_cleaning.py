@@ -684,6 +684,7 @@ def organize_columns(df):
     data_all_cols = data_renamed.assign(
         **{col: None for col in column_order if col not in data_renamed}
     )
+    # Add address parts back in, since we will use these for sorting later
     data_ordered = data_all_cols[column_order].assign(
         **{col: df[col] for col in ADDRESS_COLUMNS}
     )
