@@ -651,15 +651,13 @@ def format_pin(df):
 
 # Addresses come from city of chicago data. They are composed of three different
 # parts, which are concatenated together.
-ADDRESS_PART_COLUMNS = ["street_number", "street_direction", "street_name"]
+ADDRESS_COLUMNS = ["street_number", "street_direction", "street_name"]
 
 
 # Eliminate columns not included in permit upload and rename to simple internal names
 def organize_columns(df):
-    df[ADDRESS_PART_COLUMNS] = (
-        df[ADDRESS_PART_COLUMNS].fillna("").astype("string")
-    )
-    df["Address"] = df[ADDRESS_PART_COLUMNS].agg(" ".join, axis=1)
+    df[ADDRESS_COLUMNS] = df[ADDRESS_COLUMNS].fillna("").astype("string")
+    df["Address"] = df[ADDRESS_COLUMNS].agg(" ".join, axis=1)
 
     df["issue_date"] = pd.to_datetime(
         df["issue_date"], format="%Y-%m-%dT%H:%M:%S.%f", errors="coerce"
@@ -687,7 +685,7 @@ def organize_columns(df):
         **{col: None for col in column_order if col not in data_renamed}
     )
     data_ordered = data_all_cols[column_order].assign(
-        **{col: df[col] for col in ADDRESS_PART_COLUMNS}
+        **{col: df[col] for col in ADDRESS_COLUMNS}
     )
     return data_ordered
 
@@ -855,7 +853,7 @@ def sort_by_address(df: pd.DataFrame) -> pd.DataFrame:
 
     parts = {
         col: df[col].fillna("").astype(str).str.strip().str.upper()
-        for col in ADDRESS_PART_COLUMNS
+        for col in ADDRESS_COLUMNS
     }
     sort_keys = pd.DataFrame(
         {
