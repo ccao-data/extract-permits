@@ -1,6 +1,6 @@
 # This script is now dated. It was used to review permits based on a different set of techniques.
 # It is now saved for reference sake.
-import argparse  # noqa: I001
+import argparse
 import os
 from datetime import datetime
 

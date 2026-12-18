@@ -1,16 +1,16 @@
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.11.5
+    rev: v0.17.8 # Immutable
     hooks:
       # Python linter. Ruff recommends running this before the formatter to
       # avoid conflicts when using the --fix flag
-      - id: ruff
+      - id: ruff-check
         args:
           - --fix
       # Formatter
       - id: ruff-format
   - repo: https://github.com/lorenzwalthert/precommit
-    rev: v0.4.3.9032
+    rev: c58a343b652b5fe6b8723907e82eb0546025fb86 # v0.4.3.9035
     hooks:
       - id: style-files
         args: [--style_pkg=styler, --style_fun=tidyverse_style]
