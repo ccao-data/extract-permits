@@ -462,9 +462,7 @@ def partition_permits(
                 return True
         # PIN universe check (mirrors the third IF in pin's error_formula)
         pin_val = str(row.get("pin") or "").replace("-", "").zfill(14)
-        if pin_val not in valid_pins:
-            return True
-        return False
+        return pin_val not in valid_pins
 
     mask = df.apply(row_has_error, axis=1)
     return df[~mask].reset_index(drop=True), df[mask].reset_index(drop=True)
@@ -969,9 +967,7 @@ def deduplicate_permits(cursor, df, start_date, end_date):
         }
     )
     join_keys["amount"] = join_keys["amount"].apply(
-        lambda x: decimal.Decimal("{:.2f}".format(x))
-        if not pd.isnull(x)
-        else x
+        lambda x: decimal.Decimal(f"{x:.2f}") if not pd.isnull(x) else x
     )
     join_keys["permdt"] = (
         pd.to_datetime(join_keys["permdt"], dayfirst=False)
@@ -1332,8 +1328,9 @@ if __name__ == "__main__":
         f"Partition results — upload: {len(upload_df)}, review: {len(review_df)}"
     )
 
+    # Keep the output folder date in the machine's local timezone.
     output_folder = (
-        datetime.today().date().strftime("formatted_permits_%Y_%m_%d")
+        datetime.today().date().strftime("formatted_permits_%Y_%m_%d")  # noqa: DTZ002
     )
     os.makedirs(output_folder, exist_ok=True)
 
